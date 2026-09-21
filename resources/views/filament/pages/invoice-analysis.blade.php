@@ -349,6 +349,78 @@
         @endif
     </div>
 
+    {{-- ═══ TABLA DE TENDENCIA (subió / igual / bajó) ═══ --}}
+    <div class="rounded-xl border border-gray-700 bg-gray-800/30 p-5 mb-6">
+        <div class="flex items-center justify-between mb-4">
+            <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+                <x-heroicon-o-arrow-trending-up class="w-5 h-5 text-amber-400" />
+                Tendencia por proveedor — mes a mes
+            </h3>
+            <div class="flex items-center gap-3 text-[11px]">
+                <span class="flex items-center gap-1 text-red-400"><span class="w-2.5 h-2.5 rounded-full bg-red-500"></span> Subió</span>
+                <span class="flex items-center gap-1 text-blue-400"><span class="w-2.5 h-2.5 rounded-full bg-blue-500"></span> Igual</span>
+                <span class="flex items-center gap-1 text-green-400"><span class="w-2.5 h-2.5 rounded-full bg-green-500"></span> Bajó</span>
+            </div>
+        </div>
+
+        <div class="overflow-x-auto">
+            @php $maxMonthT = (int) $selectedYear == now()->year ? now()->month : 12; @endphp
+            <table class="w-full text-xs">
+                <thead>
+                    <tr class="border-b border-gray-600">
+                        <th class="text-left py-3 px-3 text-gray-400 font-semibold sticky left-0 bg-gray-800/80 backdrop-blur-sm">Proveedor</th>
+                        @for($m = 1; $m <= $maxMonthT; $m++)
+                            <th class="text-center py-3 px-2 text-gray-400 font-semibold">{{ $monthNames[$m] }}</th>
+                        @endfor
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach($this->getMonthlyByProvider() as $label => $months)
+                        <tr class="border-b border-gray-600 hover:bg-gray-700/30 transition">
+                            <td class="py-2.5 px-3 text-white font-medium sticky left-0 bg-gray-800/80 backdrop-blur-sm">
+                                {{ $this->getProviderLabel($label) }}
+                            </td>
+                            @php $prevT = null; @endphp
+                            @for($m = 1; $m <= $maxMonthT; $m++)
+                                @php
+                                    $val = $months[$m] ?? 0;
+                                    $texto = '—';
+                                    $color = 'text-gray-700';
+                                    if ($val > 0) {
+                                        if ($prevT === null || $prevT == 0) {
+                                            // Primer mes con dato: sin comparación previa
+                                            $texto = '•';
+                                            $color = 'text-gray-500';
+                                        } else {
+                                            $pct = (($val - $prevT) / $prevT) * 100;
+                                            if ($pct > 0.5) {
+                                                $color = 'text-red-400';               // subió = rojo
+                                                $texto = '▲ ' . number_format($pct, 1, ',', '.') . '%';
+                                            } elseif ($pct < -0.5) {
+                                                $color = 'text-green-400';             // bajó = verde
+                                                $texto = '▼ ' . number_format($pct, 1, ',', '.') . '%';
+                                            } else {
+                                                $color = 'text-blue-400';              // igual = azul
+                                                $texto = '= 0%';
+                                            }
+                                        }
+                                        $prevT = $val;
+                                    }
+                                @endphp
+                                <td class="py-2.5 px-2 text-center {{ $color }} whitespace-nowrap">
+                                    <span class="text-xs font-semibold">{{ $texto }}</span>
+                                </td>
+                            @endfor
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        </div>
+        <p class="text-xs text-gray-500 mt-3">
+            Porcentaje de variación del gasto respecto al mes anterior con datos. ▲ rojo = subió, ▼ verde = bajó, = azul = se mantuvo. El punto (•) es el primer mes con datos (sin comparación).
+        </p>
+    </div>
+
     {{-- ═══ DESGLOSE ═══ --}}
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
         {{-- Por proveedor (treemap) --}}
