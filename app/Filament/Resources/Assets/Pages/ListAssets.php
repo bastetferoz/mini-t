@@ -4,6 +4,7 @@ namespace App\Filament\Resources\Assets\Pages;
 
 use App\Filament\Resources\Assets\AssetResource;
 use App\Models\Asset;
+use Filament\Forms\Components\Select;
 use Filament\Resources\Pages\ListRecords;
 
 use Filament\Actions\Action;
@@ -21,6 +22,103 @@ class ListAssets extends ListRecords
         return [
 
             CreateAction::make()->label('Alta'),
+
+            Action::make('export')
+                ->label('Exportar')
+                ->icon('heroicon-o-arrow-down-tray')
+                ->color('gray')
+                ->modalHeading('Exportar activos a CSV')
+                ->modalDescription('Dejá los filtros vacíos para exportar todos los activos.')
+                ->modalSubmitActionLabel('Exportar')
+                ->form([
+                    Select::make('status')
+                        ->label('Estado')
+                        ->multiple()
+                        ->options([
+                            'available'  => 'Disponible',
+                            'assigned'   => 'En uso',
+                            'in_transit' => 'En devolución',
+                            'retired'    => 'Dado de baja',
+                        ])
+                        ->placeholder('Todos'),
+
+                    Select::make('device')
+                        ->label('Dispositivo')
+                        ->multiple()
+                        ->options(fn () => Asset::whereNotNull('device')
+                            ->where('device', '!=', '')
+                            ->distinct()
+                            ->orderBy('device')
+                            ->pluck('device', 'device')
+                            ->all())
+                        ->searchable()
+                        ->placeholder('Todos'),
+                ])
+                ->action(function (array $data) {
+                    $statusLabels = [
+                        'available'  => 'Disponible',
+                        'assigned'   => 'En uso',
+                        'in_transit' => 'En devolución',
+                        'retired'    => 'Dado de baja',
+                    ];
+
+                    $query = Asset::query()
+                        ->with(['assignments.person'])
+                        ->orderBy('device')
+                        ->orderBy('brand');
+
+                    if (! empty($data['status'])) {
+                        $query->whereIn('status', $data['status']);
+                    }
+
+                    if (! empty($data['device'])) {
+                        $query->whereIn('device', $data['device']);
+                    }
+
+                    $assets = $query->get();
+
+                    if ($assets->isEmpty()) {
+                        Notification::make()
+                            ->title('Sin resultados')
+                            ->body('Ningún activo coincide con los filtros elegidos.')
+                            ->warning()
+                            ->send();
+                        return null;
+                    }
+
+                    $filename = 'activos-' . now()->format('Y-m-d_His') . '.csv';
+
+                    return response()->streamDownload(function () use ($assets, $statusLabels) {
+                        $handle = fopen('php://output', 'w');
+
+                        // BOM para que Excel abra bien los acentos
+                        fwrite($handle, "\xEF\xBB\xBF");
+
+                        fputcsv($handle, [
+                            'Dispositivo', 'Marca', 'Modelo', 'CPU', 'RAM', 'Disco',
+                            'Nº Serie', 'Estado', 'Persona asignada',
+                        ], ';');
+
+                        foreach ($assets as $asset) {
+                            // assignments excluye las eliminadas (SoftDeletes)
+                            $person = $asset->assignments->first()?->person?->name;
+
+                            fputcsv($handle, [
+                                $asset->device,
+                                $asset->brand,
+                                $asset->model,
+                                $asset->cpu,
+                                $asset->ram,
+                                $asset->disk,
+                                $asset->serial,
+                                $statusLabels[$asset->status] ?? $asset->status,
+                                $person,
+                            ], ';');
+                        }
+
+                        fclose($handle);
+                    }, $filename, ['Content-Type' => 'text/csv; charset=UTF-8']);
+                }),
 
             Action::make('import')
                 ->label('Importar')

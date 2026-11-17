@@ -68,11 +68,13 @@ class Reconciliation extends Page implements HasForms
                 FileUpload::make('statement')
                     ->label('Resumen de tarjeta')
                     ->required()
+                    ->multiple()
+                    ->reorderable()
                     ->disk('public')
                     ->directory('reconciliation/temp')
                     ->acceptedFileTypes(['image/jpeg', 'image/png', 'image/webp', 'application/pdf'])
                     ->maxSize(10240)
-                    ->helperText('Subí el PDF o imagen del resumen. Formatos: JPG, PNG, WebP, PDF. Máx 10MB.'),
+                    ->helperText('Podés subir varios archivos (por ejemplo, un resumen en varias imágenes). Formatos: JPG, PNG, WebP, PDF. Máx 10MB c/u.'),
             ])
             ->statePath('data');
     }
@@ -94,27 +96,50 @@ class Reconciliation extends Page implements HasForms
             return;
         }
 
-        // FileUpload puede devolver string o array [clave => ruta]
-        $filePath = is_array($file) ? (reset($file) ?: null) : $file;
+        // FileUpload (multiple) devuelve un array [clave => ruta]; normalizamos a lista.
+        $filePaths = array_values(array_filter((array) $file));
 
-        if (! $filePath) {
+        if (empty($filePaths)) {
             Notification::make()->title('Archivo inválido')->danger()->send();
             return;
         }
 
-        // Extraer la lista de consumos del resumen con IA (solo los de la persona objetivo)
-        $parsed = InvoiceParserService::parseStatement($filePath, trim($this->targetName) ?: null);
+        // Extraer consumos de cada archivo con IA (solo los de la persona objetivo) y juntarlos.
+        $allItems = [];
+        $errors = [];
 
-        if (! $parsed) {
+        foreach ($filePaths as $i => $filePath) {
+            if ($i > 0) {
+                sleep(3); // evitar rate limit (429) de la IA
+            }
+
+            $parsed = InvoiceParserService::parseStatement($filePath, trim($this->targetName) ?: null);
+
+            if (! $parsed) {
+                $errors[] = basename($filePath) . ': ' . (InvoiceParserService::$lastError ?? 'Error desconocido');
+                continue;
+            }
+
+            $allItems = array_merge($allItems, $parsed['items'] ?? []);
+        }
+
+        if (! empty($errors)) {
             Notification::make()
-                ->title('No se pudo leer el resumen')
-                ->body(InvoiceParserService::$lastError ?? 'Error desconocido.')
+                ->title(count($errors) . ' archivo(s) no se pudieron leer')
+                ->body(implode("\n", array_slice($errors, 0, 5)))
                 ->danger()
+                ->persistent()
                 ->send();
+        }
+
+        if (empty($allItems)) {
+            if (empty($errors)) {
+                Notification::make()->title('No se encontraron consumos')->warning()->send();
+            }
             return;
         }
 
-        $this->conciliar($parsed['items'] ?? []);
+        $this->conciliar($allItems);
     }
 
     /**
