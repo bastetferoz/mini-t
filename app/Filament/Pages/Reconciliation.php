@@ -287,7 +287,7 @@ class Reconciliation extends Page implements HasForms
 
             $info = null;
             if ($found) {
-                $info = ($exact ? '' : 'Posible, monto distinto: ')
+                $info = ($exact ? '' : 'Posible (mismo monto, revisar proveedor): ')
                     . ($providers[$found->provider]->name ?? ucfirst($found->provider))
                     . ' · ' . number_format((float) $found->amount, 2, ',', '.') . ' ' . $found->currency
                     . ($found->invoice_number ? ' · Nº ' . $found->invoice_number : '')
@@ -452,17 +452,8 @@ class Reconciliation extends Page implements HasForms
     {
         $descNorm = $this->normalizeText($desc);
 
-        $candidatas = $facturas->filter(function ($f) use ($descNorm, $providers) {
-            $p = $providers[$f->provider] ?? null;
-
-            // Términos que identifican a esta factura: slug, nombre y palabras clave del
-            // proveedor, más servicio y referencia. Se ignoran términos cortos (< 4 letras)
-            // porque matchean cualquier cosa.
-            $terminos = array_merge(
-                [$f->provider, $p?->name, $f->service, $f->reference],
-                $p?->detection_keywords ?? [],
-            );
-
+        // ¿El consumo contiene alguno de estos términos? (se ignoran los de < 4 letras)
+        $contiene = function (array $terminos) use ($descNorm): bool {
             foreach ($terminos as $t) {
                 $t = $this->normalizeText((string) $t);
                 if (mb_strlen($t) >= 4 && str_contains($descNorm, $t)) {
@@ -471,21 +462,34 @@ class Reconciliation extends Page implements HasForms
             }
 
             return false;
-        });
+        };
 
-        $exact = null;
+        // Proveedor reconocido en el texto del consumo: identificador, nombre, palabras
+        // clave, servicio y referencia de la factura.
+        $porTerminos = fn ($f) => $contiene(array_merge(
+            [$f->provider, $providers[$f->provider]->name ?? null, $f->service, $f->reference],
+            $providers[$f->provider]->detection_keywords ?? [],
+        ));
 
-        if ($amount > 0) {
-            $exact = $candidatas
-                ->reject(fn ($f) => in_array($f->id, $usadas, true))
-                ->first(function ($f) use ($amount) {
-                    $fa = (float) $f->amount;
-
-                    return $fa > 0 && abs($fa - $amount) <= max(0.01, $amount * 0.01);
-                });
+        // Sin monto no se puede conciliar nada.
+        if ($amount <= 0) {
+            return ['exact' => null, 'possible' => null];
         }
 
-        $possible = $exact ? null : $candidatas->first();
+        // El monto es SIEMPRE obligatorio (tolerancia 1%), tanto para verde como para "posible".
+        $conMonto = $facturas
+            ->reject(fn ($f) => in_array($f->id, $usadas, true))
+            ->filter(function ($f) use ($amount) {
+                $fa = (float) $f->amount;
+
+                return $fa > 0 && abs($fa - $amount) <= max(0.01, $amount * 0.01);
+            });
+
+        // Verde: monto igual Y proveedor reconocido.
+        $exact = $conMonto->first($porTerminos);
+
+        // Posible: monto igual pero el proveedor no se reconoció en el texto (a revisar a mano).
+        $possible = $exact ? null : $conMonto->first();
 
         return ['exact' => $exact, 'possible' => $possible];
     }

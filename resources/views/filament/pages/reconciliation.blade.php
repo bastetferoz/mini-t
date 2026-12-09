@@ -25,7 +25,7 @@
             Subí el resumen de tarjeta
         </h3>
         <p class="text-xs text-gray-400 mb-4">
-            La IA lee el resumen y extrae solo los consumos de la persona indicada (los que están sobre su línea "Total Consumos de ..."). Luego busca, entre las facturas cargadas de los últimos 2 meses, cuáles ya tienen su factura. Se marca en verde solo si coinciden el proveedor y el monto (con link para ver la factura). Si coincide el proveedor pero no el monto, queda en rojo con la factura como "posible".
+            La IA lee el resumen y extrae solo los consumos de la persona indicada (los que están sobre su línea "Total Consumos de ..."). Luego busca, entre las facturas cargadas de los últimos 2 meses, cuáles ya tienen su factura. Se marca en verde solo si coinciden el proveedor y el monto (con link para ver la factura). Si hay una factura con el mismo monto pero no se reconoce el proveedor, queda en rojo como "posible" para que la revises. Si el monto no coincide con ninguna factura, no se muestra nada.
         </p>
 
         <div class="mb-4 flex flex-col gap-1 max-w-md">
