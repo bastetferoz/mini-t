@@ -25,7 +25,7 @@
             Subí el resumen de tarjeta
         </h3>
         <p class="text-xs text-gray-400 mb-4">
-            La IA lee el resumen y extrae solo los consumos de la persona indicada (los que están sobre su línea "Total Consumos de ..."). Luego busca, entre las facturas cargadas de los últimos 2 meses, cuáles ya tienen su factura. Los reconocidos se marcan en verde.
+            La IA lee el resumen y extrae solo los consumos de la persona indicada (los que están sobre su línea "Total Consumos de ..."). Luego busca, entre las facturas cargadas de los últimos 2 meses, cuáles ya tienen su factura. Se marca en verde solo si coinciden el proveedor y el monto (con link para ver la factura). Si coincide el proveedor pero no el monto, queda en rojo con la factura como "posible".
         </p>
 
         <div class="mb-4 flex flex-col gap-1 max-w-md">
@@ -154,7 +154,17 @@
                                 <td class="px-5 py-2.5 text-right text-gray-300">
                                     {{ number_format($r['amount'], 2, ',', '.') }} {{ $r['currency'] }}
                                 </td>
-                                <td class="px-5 py-2.5 text-xs text-gray-400">{{ $r['invoice_info'] ?? '—' }}</td>
+                                <td class="px-5 py-2.5 text-xs text-gray-400">
+                                    {{ $r['invoice_info'] ?? '—' }}
+                                    @if(!empty($r['invoice_url']))
+                                        <a href="{{ $r['invoice_url'] }}" target="_blank" rel="noopener"
+                                            class="ml-1 inline-flex items-center gap-1 text-amber-400 hover:text-amber-300 whitespace-nowrap">
+                                            <x-heroicon-o-document-text class="w-3.5 h-3.5" /> Ver factura
+                                        </a>
+                                    @elseif(!empty($r['invoice_id']))
+                                        <span class="ml-1 text-gray-500">(sin archivo)</span>
+                                    @endif
+                                </td>
                                 <td class="px-5 py-2.5">
                                     @php
                                         $badge = match($r['status']) {

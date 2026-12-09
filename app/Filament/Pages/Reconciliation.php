@@ -251,15 +251,22 @@ class Reconciliation extends Page implements HasForms
      */
     private function conciliar(array $items): void
     {
-        // Facturas de los últimos 2 meses para cruzar
+        // Facturas de los últimos 2 meses para cruzar (por fecha de factura; si no
+        // tiene fecha, por fecha de carga).
         $desde = now()->subMonths(2)->startOfMonth();
-        $facturas = Invoice::where('invoice_date', '>=', $desde)
-            ->orWhere(function ($q) use ($desde) {
-                $q->whereYear('created_at', '>=', $desde->year);
+        $facturas = Invoice::where(function ($q) use ($desde) {
+                $q->where('invoice_date', '>=', $desde)
+                  ->orWhere(function ($q2) use ($desde) {
+                      $q2->whereNull('invoice_date')->where('created_at', '>=', $desde);
+                  });
             })
-            ->get(['id', 'provider', 'service', 'reference', 'amount', 'currency', 'invoice_number', 'month', 'year']);
+            ->get(['id', 'provider', 'service', 'reference', 'amount', 'currency', 'invoice_number', 'invoice_date', 'file_path']);
+
+        // Nombres y palabras clave de los proveedores, para reconocer el consumo.
+        $providers = \App\Models\InvoiceProvider::all()->keyBy('slug');
 
         $results = [];
+        $usadas = []; // una factura no puede respaldar dos consumos
 
         foreach ($items as $item) {
             $desc = trim($item['description'] ?? '');
@@ -270,18 +277,33 @@ class Reconciliation extends Page implements HasForms
                 continue;
             }
 
-            $match = $this->findMatch($desc, $amount, $facturas);
+            ['exact' => $exact, 'possible' => $possible] = $this->findMatch($desc, $amount, $facturas, $providers, $usadas);
+
+            if ($exact) {
+                $usadas[] = $exact->id;
+            }
+
+            $found = $exact ?? $possible;
+
+            $info = null;
+            if ($found) {
+                $info = ($exact ? '' : 'Posible, monto distinto: ')
+                    . ($providers[$found->provider]->name ?? ucfirst($found->provider))
+                    . ' · ' . number_format((float) $found->amount, 2, ',', '.') . ' ' . $found->currency
+                    . ($found->invoice_number ? ' · Nº ' . $found->invoice_number : '')
+                    . ($found->invoice_date ? ' · ' . $found->invoice_date->format('d/m/Y') : '');
+            }
 
             $results[] = [
                 'description'  => $desc,
                 'amount'       => $amount,
                 'currency'     => $currency,
-                // green si matcheó factura; si no, red (el usuario puede pasar a yellow)
-                'status'       => $match ? 'green' : 'red',
-                'invoice_info' => $match
-                    ? ucfirst($match->provider) . ' · ' . number_format((float) $match->amount, 2, ',', '.') . ' ' . $match->currency
-                        . ($match->invoice_number ? ' · Nº ' . $match->invoice_number : '')
-                    : null,
+                // Verde SOLO si coinciden proveedor y monto. Un match solo por nombre
+                // queda en rojo, con la factura "posible" como pista.
+                'status'       => $exact ? 'green' : 'red',
+                'invoice_info' => $info,
+                'invoice_id'   => $found?->id,
+                'invoice_url'  => ($found && $found->file_path) ? asset('storage/' . $found->file_path) : null,
             ];
         }
 
@@ -357,6 +379,7 @@ class Reconciliation extends Page implements HasForms
                 'currency'     => $r['currency'],
                 'status'       => $r['status'],
                 'invoice_info' => $r['invoice_info'] ?? null,
+                'invoice_id'   => $r['invoice_id'] ?? null,
             ]);
         }
 
@@ -395,13 +418,21 @@ class Reconciliation extends Page implements HasForms
         $this->year = $rec->year;
         $this->currentId = $rec->id;
 
-        $this->results = $rec->items->map(fn ($it) => [
-            'description'  => $it->description,
-            'amount'       => (float) $it->amount,
-            'currency'     => $it->currency,
-            'status'       => $it->status,
-            'invoice_info' => $it->invoice_info,
-        ])->values()->all();
+        $invoices = Invoice::whereIn('id', $rec->items->pluck('invoice_id')->filter())->get()->keyBy('id');
+
+        $this->results = $rec->items->map(function ($it) use ($invoices) {
+            $inv = $it->invoice_id ? $invoices->get($it->invoice_id) : null;
+
+            return [
+                'description'  => $it->description,
+                'amount'       => (float) $it->amount,
+                'currency'     => $it->currency,
+                'status'       => $it->status,
+                'invoice_info' => $it->invoice_info,
+                'invoice_id'   => $it->invoice_id,
+                'invoice_url'  => ($inv && $inv->file_path) ? asset('storage/' . $inv->file_path) : null,
+            ];
+        })->values()->all();
 
         $this->analyzed = true;
 
@@ -409,44 +440,64 @@ class Reconciliation extends Page implements HasForms
     }
 
     /**
-     * Busca una factura que coincida con un consumo del resumen.
-     * Match por nombre de proveedor/servicio (texto) y, si hay monto, por monto aproximado.
+     * Busca la factura de un consumo del resumen.
+     *
+     * Devuelve ['exact' => Invoice|null, 'possible' => Invoice|null]:
+     *  - exact: coinciden el proveedor Y el monto (tolerancia 1%). Es la única que marca verde.
+     *  - possible: coincide el proveedor pero el monto no. Solo se muestra como pista.
+     *
+     * @param array<int> $usadas Ids de facturas ya asignadas a otro consumo.
      */
-    private function findMatch(string $desc, float $amount, $facturas): ?Invoice
+    private function findMatch(string $desc, float $amount, $facturas, $providers, array $usadas = []): array
     {
-        $descLower = mb_strtolower($desc);
+        $descNorm = $this->normalizeText($desc);
 
-        $candidatas = $facturas->filter(function ($f) use ($descLower) {
-            $texto = mb_strtolower(trim(($f->provider ?? '') . ' ' . ($f->service ?? '') . ' ' . ($f->reference ?? '')));
+        $candidatas = $facturas->filter(function ($f) use ($descNorm, $providers) {
+            $p = $providers[$f->provider] ?? null;
 
-            // Coincidencia si el nombre del consumo aparece en el texto de la factura o viceversa.
-            return $texto !== '' && (
-                str_contains($texto, $descLower) ||
-                str_contains($descLower, mb_strtolower($f->provider ?? '____nope____'))
+            // Términos que identifican a esta factura: slug, nombre y palabras clave del
+            // proveedor, más servicio y referencia. Se ignoran términos cortos (< 4 letras)
+            // porque matchean cualquier cosa.
+            $terminos = array_merge(
+                [$f->provider, $p?->name, $f->service, $f->reference],
+                $p?->detection_keywords ?? [],
             );
+
+            foreach ($terminos as $t) {
+                $t = $this->normalizeText((string) $t);
+                if (mb_strlen($t) >= 4 && str_contains($descNorm, $t)) {
+                    return true;
+                }
+            }
+
+            return false;
         });
 
-        if ($candidatas->isEmpty()) {
-            return null;
-        }
+        $exact = null;
 
-        // Si hay monto, priorizar la factura con monto más cercano (tolerancia 1%).
         if ($amount > 0) {
-            $porMonto = $candidatas->first(function ($f) use ($amount) {
-                $fa = (float) $f->amount;
-                if ($fa <= 0) {
-                    return false;
-                }
-                return abs($fa - $amount) <= max(0.01, $amount * 0.01);
-            });
+            $exact = $candidatas
+                ->reject(fn ($f) => in_array($f->id, $usadas, true))
+                ->first(function ($f) use ($amount) {
+                    $fa = (float) $f->amount;
 
-            if ($porMonto) {
-                return $porMonto;
-            }
+                    return $fa > 0 && abs($fa - $amount) <= max(0.01, $amount * 0.01);
+                });
         }
 
-        // Si no hay match exacto por monto, devolver la primera por nombre.
-        return $candidatas->first();
+        $possible = $exact ? null : $candidatas->first();
+
+        return ['exact' => $exact, 'possible' => $possible];
+    }
+
+    /** Minúsculas, sin acentos ni símbolos, para comparar textos. */
+    private function normalizeText(string $text): string
+    {
+        $text = mb_strtolower(trim($text));
+        $text = \Illuminate\Support\Str::ascii($text);
+        $text = preg_replace('/[^a-z0-9]+/', ' ', $text);
+
+        return trim($text);
     }
 
     public function reset2(): void

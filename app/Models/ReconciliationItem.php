@@ -13,6 +13,7 @@ class ReconciliationItem extends Model
         'currency',
         'status',
         'invoice_info',
+        'invoice_id',
     ];
 
     protected $casts = [
